@@ -1,5 +1,5 @@
 /* ============================================================
-   Narkos Dagblad — Portrait TV  v4.6
+   Narkos Dagblad — Portrait TV  v4.7
    DevTools Snippet for TESSA Dagblad (tessa.sematic.se)
    Read-only overlay: never writes, clicks or submits in TESSA.
    Designed for a 1080×1920 portrait screen, scales to any size.
@@ -13,11 +13,12 @@
   const NEXT_DAY_AT = '00:00'; /* when to switch to tomorrow's Dagblad, e.g. '21:30' to show it in the evening */
   const FOLLOW_DAY = true;     /* dim finished shifts, show shift progress, Kväll first once it starts */
   const NIGHT = ['21:30', '06:00']; /* dark, dim theme between these times (screen glare + burn-in) */
+  const SHOW_RESTART_NOTE = true; /* after a restart, show for 15 min when and how the board last stopped */
   const SHOW_DEFICIT = false;  /* TESSA's own warning counter in the header */
 
   /* ---------- re-run safety ---------- */
   if (window.__nk) { try { window.__nk.stop(); } catch (e) {} }
-  const state = { timers: [], obs: null, lastChange: null, lostAt: null, want: null, tries: 0, sig: null, changed: new Map() };
+  const state = { timers: [], obs: null, lastChange: null, lostAt: null, want: null, tries: 0, retryAt: 0, sig: null, changed: new Map() };
 
   /* ---------- helpers ---------- */
   const $ = (s, r = document) => r.querySelector(s);
@@ -462,7 +463,8 @@
      Which day TESSA shows is read from the Dagblad header itself, not the URL, so a URL change
      that TESSA ignores is caught. First try TESSA's router; if the page still shows the wrong
      day 30 s later, press TESSA's own day arrow, the same as a person would. Never reloads,
-     so the board keeps running. Gives up after four tries a day rather than looping. */
+     so the board keeps running. After four quick tries it waits five minutes and tries again, so
+     one bad moment at midnight (TESSA still reconnecting) cannot leave yesterday up all day. */
   const MONTHS = ['januari', 'februari', 'mars', 'april', 'maj', 'juni', 'juli', 'augusti', 'september', 'oktober', 'november', 'december'];
   function headerDtm() {
     const m = /(\d{1,2})\s+([a-zåäö]+)\s+(\d{4})/i.exec(txt(document, '.otb-main-name-header'));
@@ -478,8 +480,13 @@
     const want = targetDtm();
     const have = headerDtm() ?? +new URLSearchParams(location.search).get('viewDtm');
     if (state.want !== want) { state.want = want; state.tries = 0; }
-    if (have === want || state.tries >= 4) return;
+    if (have === want) return;
+    if (state.tries >= 4) {
+      if (Date.now() < state.retryAt) return;
+      state.tries = 0;
+    }
     state.tries++;
+    if (state.tries === 4) state.retryAt = Date.now() + 5 * 60000;
     try {
       if (state.tries === 1 && window.FlowRouter?.setQueryParams) { FlowRouter.setQueryParams({ viewDtm: String(want) }); return; }
     } catch (e) {}
@@ -499,15 +506,55 @@
     state.obs.observe(target, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'value'] });
   }
 
+  /* ---------- black box: why did the board stop? ----------
+     TESSA reloading itself, someone closing the tab, and the PC sleeping or restarting all look the
+     same in the morning: the board is gone. This keeps a heartbeat in localStorage (it survives a
+     reload) and, when the page unloads, a note saying so. The next start reads it and shows one line
+     for 15 minutes. Nothing leaves the computer. Run __nk.history() in the console for the details. */
+  const BB = 'nk-blackbox';
+  const bbRead = () => { try { return JSON.parse(localStorage.getItem(BB) || '{}'); } catch (e) { return {}; } };
+  const bbSave = o => { try { localStorage.setItem(BB, JSON.stringify(Object.assign(bbRead(), o))); } catch (e) {} };
+  const bbStart = Date.now();
+  let bbLast = bbStart;
+  const bbWhen = t => new Date(t).toLocaleString('sv-SE', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  function bbBeat() {
+    const now = Date.now();
+    /* Timers stand still while the PC sleeps, so a long silence between beats means it did. */
+    const gaps = now - bbLast > 120000 ? (bbRead().gaps || []).concat({ from: bbLast, to: now }).slice(-10) : undefined;
+    bbLast = now;
+    bbSave(Object.assign({ beat: now, started: bbStart, end: null }, gaps ? { gaps } : {}));
+  }
+  const bbHide = () => bbSave({ end: { at: Date.now(), logged: conn().logged, kind: 'unload' } });
+  function bbNote() {
+    const prev = bbRead();
+    if (!prev.beat || (prev.end && prev.end.kind === 'restart')) return;
+    const how = !prev.end ? 'datorn eller webbläsaren stängdes av utan förvarning'
+      : prev.end.logged === false ? 'TESSA hade loggat ut och sidan laddades om'
+      : 'sidan laddades om eller fliken stängdes';
+    const gap = (prev.gaps || []).slice(-1)[0];
+    const slept = gap && Date.now() - gap.to < 864e5 ? ` Datorn vilade ${bbWhen(gap.from)}–${hm(new Date(gap.to))}.` : '';
+    return `Tavlan startades om. Förra körningen stannade ${bbWhen(prev.beat)}: ${how}.${slept}`;
+  }
+  const note = SHOW_RESTART_NOTE ? bbNote() : '';
+  if (note) {
+    const nb = document.createElement('div'); nb.id = 'nk-bb'; nb.textContent = note;
+    nb.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:6px 12px;font:14px/1.3 system-ui,sans-serif;background:#fff3cd;color:#664d03;text-align:center';
+    document.body.appendChild(nb);
+    state.timers.push(setTimeout(() => nb.remove(), 15 * 60000));
+  }
+  addEventListener('pagehide', bbHide);
+  bbBeat();
+
   ensureToday();
   render(parse());
   watch();
-  state.timers.push(setInterval(() => { ensureToday(); if (!state.obs || !document.contains($('#otb'))) watch(); render(parse()); }, 30000));
+  state.timers.push(setInterval(() => { bbBeat(); ensureToday(); if (!state.obs || !document.contains($('#otb'))) watch(); render(parse()); }, 30000));
   addEventListener('resize', fit);
 
   window.__nk = {
-    stop() { document.documentElement.style.overflow = htmlOverflow; state.timers.forEach(clearInterval); state.obs?.disconnect(); removeEventListener('resize', fit); el.remove(); st.remove(); document.getElementById('nk-tg')?.remove(); },
+    stop() { bbSave({ end: { at: Date.now(), kind: 'restart' } }); removeEventListener('pagehide', bbHide); document.getElementById('nk-bb')?.remove(); document.documentElement.style.overflow = htmlOverflow; state.timers.forEach(clearInterval); state.obs?.disconnect(); removeEventListener('resize', fit); el.remove(); st.remove(); document.getElementById('nk-tg')?.remove(); },
     data: parse,
+    history: bbRead,
   };
-  console.log('%cNarkos Dagblad portrait v4.6 running', 'color:#40a02b;font-weight:bold');
+  console.log('%cNarkos Dagblad portrait v4.7 running', 'color:#40a02b;font-weight:bold');
 })();
