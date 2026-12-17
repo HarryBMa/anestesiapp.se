@@ -95,8 +95,8 @@ function Tessa() {
         <h2 className="font-wide text-xl font-bold">Lunchkoder</h2>
         <p className="mt-2 text-muted-foreground">
           Skriv en kod i anteckningen eller kommentaren i TESSA hos den som löser av, så visas lunchen
-          på salen i stället för som text: <strong className="text-foreground">L</strong> + salens sista
-          siffror, gärna med tid.
+          hos den som blir avlöst i stället för som text: <strong className="text-foreground">L</strong> + salens
+          sista siffror, gärna med kollegans initialer och tid. En kod gäller en person.
         </p>
         <ul className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 font-mono text-sm sm:grid-cols-3">
           <li>L1 → 3701</li>
@@ -105,7 +105,13 @@ function Tessa() {
           <li>L11 → 3711</li>
           <li>LR → Robot</li>
           <li>L1 11.30 → med tid</li>
+          <li>L1 SN 11.30 → Sara N</li>
         </ul>
+        <p className="mt-3 text-sm text-muted-foreground">
+          Ane löser av Ane. Op-ssk löser av op-ssk och op-usk. Op-usk löser av op-usk. Tandsköterska löser av
+          tandsköterska. Utan initialer väljs den första i salen som saknar avlösare, egen yrkesroll först.
+          Passar koden ingen står den kvar som text.
+        </p>
         <p className="mt-3 text-sm text-muted-foreground">
           Flera går bra (”L3 L4”). Hela salsnumret fungerar också (”L3701”).
         </p>
