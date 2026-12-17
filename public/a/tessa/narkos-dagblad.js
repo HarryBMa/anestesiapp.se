@@ -1,5 +1,5 @@
 /* ============================================================
-   Narkos Dagblad — Portrait TV  v4.7
+   Narkos Dagblad — Portrait TV  v4.8
    DevTools Snippet for TESSA Dagblad (tessa.sematic.se)
    Read-only overlay: never writes, clicks or submits in TESSA.
    Designed for a 1080×1920 portrait screen, scales to any size.
@@ -11,8 +11,8 @@
   const HIDE_ABSENT_REASON = true; /* never show comments/reasons for absent staff */
   const AUTO_TODAY = true;     /* keep the board on the right day by itself */
   const NEXT_DAY_AT = '00:00'; /* when to switch to tomorrow's Dagblad, e.g. '21:30' to show it in the evening */
-  const FOLLOW_DAY = true;     /* dim finished shifts, show shift progress, Kväll first once it starts */
-  const NIGHT = ['21:30', '06:00']; /* dark, dim theme between these times (screen glare + burn-in) */
+  const FOLLOW_DAY = true;     /* dim finished shifts, Kväll first once it starts */
+  const NIGHT = ['21:30', '06:00']; /* dark, dim theme between these times (screen glare + burn-in); the daylight colours follow it */
   const SHOW_RESTART_NOTE = true; /* after a restart, show for 15 min when and how the board last stopped */
   const SHOW_DEFICIT = false;  /* TESSA's own warning counter in the header */
 
@@ -134,7 +134,7 @@
   /* Small line icons (one stroke family) instead of emoji, so they render the same on every PC. */
   const svg = (d, cls) => `<svg class="nk-ic ${cls || ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
   const IC = {
-    phone: 'M6.6 3.5h2.6l1.4 4.3-2 1.6a12 12 0 0 0 6 6l1.6-2 4.3 1.4v2.6a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2z',
+    tick: 'M4 13l5.5 5.5L20 6',
     alert: 'M12 3.5 2.5 20h19L12 3.5zM12 10v4.5M12 17.3v.2',
   };
 
@@ -147,15 +147,40 @@
     return { s: a, e: b > a ? b : b + 1440 }; /* a night shift ends tomorrow */
   }
   const isNight = d => { const n = nowMins(d), [a, b] = NIGHT.map(mins); return a > b ? (n >= a || n < b) : (n >= a && n < b); };
+
+  /* Light that follows the day: the ground drifts from cool morning through neutral midday to warm
+     evening, and through the night from dusk to first light. Stops are placed by share of
+     the period, so they follow NIGHT. Every step keeps all text at WCAG AA: src/lib/tessa-light.test.ts. */
+  const LIGHT = {
+    day: [[0, '#c3cde0'], [0.4, '#ccd0da'], [0.75, '#e0cfc9'], [1, '#e6c8b9']],
+    night: [[0, '#181825'], [0.5, '#11111b'], [1, '#1e1e2e']],
+  };
+  function ground(d) {
+    const night = isNight(d), [a, b] = NIGHT.map(mins), from = night ? a : b, to = night ? b : a;
+    const wrap = m => (m + 1440) % 1440;
+    const p = wrap(nowMins(d) - from) / wrap(to - from);
+    const st = LIGHT[night ? 'night' : 'day'];
+    const i = Math.max(1, st.findIndex(x => p <= x[0]));
+    const [[p0, c0], [p1, c1]] = [st[i - 1], st[i]];
+    const ch = (c, k) => parseInt(c.slice(1 + k * 2, 3 + k * 2), 16);
+    return `rgb(${[0, 1, 2].map(k => Math.round(ch(c0, k) + (ch(c1, k) - ch(c0, k)) * (p - p0) / (p1 - p0))).join(' ')})`;
+  }
   const gone = (r, n) => { const sp = n >= 0 && span(r.time); return !!sp && n >= sp.e; };
 
-  /* Lunch codes. Write "L" + the room's last digits in TESSA's note or comment: L1 = 3701,
-     L3 = 3703, L4 = 3704, L11 = 3711, LR = Robot (L3701 also works), optionally with a time:
-     "L1 11.30". The code becomes a "Lunch 3701" tag on the person and a "Lunch:" line on the
-     room. A code that matches no room, or more than one, is left as written. */
-  const LUNCH = /\bL\s?(R|\d{1,4})\b(?:\s*(\d{1,2})[:.](\d{2}))?/gi;
+  /* Lunch codes, written in TESSA's note or comment by the person who relieves: "L" + the room's
+     last digits: L1 = 3701, L3 = 3703, L11 = 3711, LR = Robot (L3701 also works). Optionally the
+     initials of the colleague and a time: "L1 SN 11.30". One code covers one person; without
+     initials it is the first one not yet covered that the writer may relieve, own role first.
+     A code that fits nobody is left as written, so the board never shows cover that is not there. */
+  const LUNCH = /(?<![\p{L}\d])[Ll]\s?([Rr]|\d{1,4})(?![\p{L}\d])((?:\s+(?:(?!LR)\p{Lu}{2,4}(?![\p{L}\d])|\d{1,2}[:.]\d{2}(?!\d))){0,2})/gu;
+  const COVERS = { ANE: ['ANE'], OP: ['OP', 'USK'], USK: ['USK'], TSK: ['TSK'] };
+  const initials = p => p.name.split(/\s+/).filter(Boolean).map(w => w[0].toUpperCase()).join('');
+  /* Who someone is at lunch: side is where they work (room column, lead side or pool name). */
+  const lunchRole = (p, side) => /tand|tsk/i.test(p.group) ? 'TSK'
+    : p.roles.includes('ANE') || /ane/i.test(side) ? 'ANE'
+    : /usk/i.test(p.group) ? 'USK'
+    : p.roles.includes('OP') || /\bop\b/i.test(side) ? 'OP' : '';
   function lunches(d) {
-    d.rooms.forEach(r => { r.lunch = []; });
     const find = code => {
       code = code.toUpperCase();
       const day = d.rooms.filter(r => !r.kvall);
@@ -164,21 +189,34 @@
         : day.filter(r => !r.robot && String(parseInt(r.id.slice(-2), 10)) === String(parseInt(code, 10)));
       return hits.length === 1 ? hits[0] : null;
     };
-    const scan = p => {
-      p.lunch = [];
-      const take = text => (text || '').replace(LUNCH, (all, code, h, m) => {
-        const room = find(code);
-        if (!room) return all;
-        const time = h ? `${h.padStart(2, '0')}:${m}` : '';
-        p.lunch.push({ id: room.id, time });
-        room.lunch.push({ short: p.short, time });
-        return '';
-      }).replace(/\s{2,}/g, ' ').replace(/^[\s,.;·-]+|[\s,.;·-]+$/g, '');
-      p.note = take(p.note); p.comment = take(p.comment);
+    const jobs = [], people = [];
+    const scan = side => p => {
+      p.lunch = []; p.relief = []; p.lunchRole = lunchRole(p, side);
+      people.push(p);
+      ['note', 'comment'].forEach(field => {
+        for (const m of (p[field] || '').matchAll(LUNCH)) {
+          const t = /(\d{1,2})[:.](\d{2})/.exec(m[2]);
+          jobs.push({ p, field, at: m.index, len: m[0].length, room: find(m[1]), ini: /\p{Lu}+/u.exec(m[2])?.[0] || '', time: t ? `${t[1].padStart(2, '0')}:${t[2]}` : '' });
+        }
+      });
     };
-    d.leads.forEach(scan);
-    d.rooms.forEach(r => [...r.op, ...r.ane].forEach(scan));
-    d.pools.forEach(pl => pl.rows.forEach(scan));
+    d.leads.forEach(l => scan(l.side)(l));
+    d.rooms.forEach(r => { r.op.forEach(scan('op')); r.ane.forEach(scan('ane')); });
+    d.pools.forEach(pl => pl.rows.forEach(scan(pl.name)));
+    /* Named codes first, Op SSK last: they can relieve the most, so they take whoever is left. */
+    const rank = j => j.ini ? 0 : j.p.lunchRole === 'OP' ? 2 : 1;
+    [...jobs].sort((x, y) => rank(x) - rank(y)).forEach(j => {
+      const can = !j.room ? [] : (COVERS[j.p.lunchRole] || []).flatMap(role =>
+        [...j.room.op, ...j.room.ane].filter(x => x !== j.p && x.lunchRole === role && (!j.ini || initials(x) === j.ini)));
+      const who = can.find(x => !x.relief.length) || (j.ini && can[0]);
+      if (!who) return;
+      j.done = true;
+      who.relief.push({ short: j.p.short, time: j.time });
+      j.p.lunch.push({ id: j.room.id, short: who.short, time: j.time });
+    });
+    /* Remove the codes that became tags, from the end so the positions stay right. */
+    jobs.filter(j => j.done).reverse().forEach(({ p, field, at, len }) => { p[field] = p[field].slice(0, at) + ' ' + p[field].slice(at + len); });
+    people.forEach(p => ['note', 'comment'].forEach(f => { p[f] = (p[f] || '').replace(/\s{2,}/g, ' ').replace(/^[\s,.;·-]+|[\s,.;·-]+$/g, ''); }));
   }
 
   /* Delight, kept still: when TESSA changes someone's room, time, note or comment, that row gets a
@@ -205,18 +243,20 @@
     return ` fresh" style="--fresh:${a.toFixed(2)}`;
   };
 
-  /* Rooms are wide enough for the time beside the name; in the narrower pools it goes underneath. */
-  function person(r, colRole, n, wide = true) {
+  /* A roster line: time, tick if here, name. */
+  function person(r, colRole, n) {
     const extra = r.roles.filter(x => x !== colRole);
     const badges = extra.map(x => `<span class="nk-b ${badgeCls[x] || 'b-other'}">${esc(x)}</span>`).join('');
-    const time = r.time ? `<span class="nk-time">${esc(r.time.replace(/-/, '–'))}</span>` : '';
     const left = gone(r, n);
-    const tags = [left ? '<span class="nk-gone">Gått hem</span>' : '',
-      ...(r.lunch || []).map(l => `<span class="nk-lun">Lunch ${esc(l.id)}${l.time ? ` ${l.time}` : ''}</span>`)].join('');
+    const time = left ? 'Gått hem' : esc((r.time || '').replace(/-/, '–'));
+    const lun = text => `<span class="nk-lun">Lunch ${text}</span>`;
+    const at = l => esc(l.short) + (l.time ? ` ${l.time}` : '');
+    const tags = [...(r.relief || []).map(l => lun(at(l))), ...(r.lunch || []).map(l => lun(`${esc(l.id)} ${at(l)}`))].join(' ');
     const text = [r.note, r.comment].filter(Boolean).map(esc).join(' · ');
-    const sub = [tags, wide ? '' : time, text].filter(Boolean).join(' ');
+    const sub = [tags, text].filter(Boolean).join(' ');
     return `<div class="nk-p${r.fiktiv ? ' fik' : ''}${left ? ' left' : ''}${freshStyle(r.name)}">
-      <div class="nk-pl"><i class="nk-dot${r.online ? ' on' : ''}"></i><span class="nk-n">${esc(r.short)}</span>${badges}${wide ? time : ''}</div>
+      <span class="nk-time">${time}</span><span class="nk-here">${r.online ? svg(IC.tick) : ''}</span>
+      <div class="nk-pl"><span class="nk-n">${esc(r.short)}</span>${badges}</div>
       ${sub ? `<div class="nk-sub">${sub}</div>` : ''}</div>`;
   }
 
@@ -226,12 +266,23 @@
 
   function render(d) {
     const el = document.getElementById('nk');
+    const now = new Date();
+    const night = isNight(now);
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const turned = state.night != null && state.night !== night;
+    state.night = night;
+    /* Dusk and dawn sweep down the board (nk-dusk below); without View Transitions it just switches. */
+    if (turned && !calm && document.startViewTransition) {
+      document.startViewTransition(() => render(d)).ready.catch(() => {});
+      return;
+    }
+    el.classList.toggle('night', night);
+    el.style.setProperty('--ground', ground(now));
     const c = conn();
     if (!c.logged) return message('TESSA är utloggad', 'Logga in på enhetskontot och klicka på bokmärket 📺&nbsp;TV-läge igen.');
     if (!d) return message('Väntar på TESSA…', 'Öppna Dagblad i TESSA.');
     if (!d.headerCount) return message('Kunde inte läsa Dagbladet', 'TESSA kan ha ändrat sidan. Säg till den som satte upp tavlan.');
 
-    const now = new Date();
     const shown = headerDtm();
     const dayTag = shown == null ? '' : shown === targetDtm()
       ? (shown === todayDtm() + 1 ? ' <span class="nk-tag">I morgon</span>' : '')
@@ -240,11 +291,8 @@
     if (c.ok) state.lostAt = null;
     /* Meteor reconnects on its own after short blips, so only warn after a minute without contact. */
     const lost = !!state.lostAt && now - state.lostAt > 60000;
-    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     lunches(d);
     freshness(d);
-    const night = isNight(now);
-    el.classList.toggle('night', night);
     /* At night the day is over; showing everyone as "gone home" helps nobody, so the board rests. */
     const follow = FOLLOW_DAY && !night;
     const n = follow ? nowMins(now) : -1;
@@ -269,7 +317,7 @@
 
     const lead = side => {
       const label = `<span class="nk-lt">VL ${side === 'ane' ? 'Ane' : 'Op'}</span>`;
-      const tel = t => t ? `<span class="nk-tel">${svg(IC.phone)}${esc(t)}</span>` : '';
+      const tel = t => t ? `<span class="nk-tel">${esc(t)}</span>` : '';
       const rows = d.leads.filter(l => l.side === side);
       if (!rows.length) return `<div class="nk-lead ${side}">${label}<span class="nk-ln">—</span>${tel((d.leadPhones?.[side] || [])[0])}</div>`;
       return rows.map(l => `<div class="nk-lead ${side}${freshStyle(l.name)}">${label}<span class="nk-ln">${esc(l.short)}</span>${tel(l.tel)}</div>`).join('');
@@ -278,19 +326,15 @@
     const phones = (label, list) => list.length ? `<div class="nk-rph"><b>${label}</b><span>${list.map(n => `<span>${esc(n)}</span>`).join('')}</span></div>` : '';
     const room = r => {
       const pn = r.done ? -1 : n; /* a finished room is dimmed once, not each person again */
-      const p = follow && r.started && !r.done && r.e > r.s ? Math.min(1, Math.max(0, (n - r.s) / (r.e - r.s))) : null;
-      const lunch = r.lunch.length ? `<div class="nk-lunch"><b>Lunch</b> ${r.lunch.map(l => `${esc(l.short)}${l.time ? ` ${l.time}` : ''}`).join(' · ')}</div>` : '';
       return `
       <section class="nk-room${r.robot ? ' robot' : ''}${r.empty ? ' empty' : ''}${r.done ? ' done' : ''}">
         <div class="nk-rid">
           <div class="nk-num">${esc(r.id)}</div>
           ${phones('Op', r.ph.op)}${phones('Ane', r.ph.ane)}
         </div>
-        <div class="nk-col op"><div class="nk-ch">Op</div>${r.op.map(x => person(x, 'OP', pn)).join('') || '<div class="nk-none">–</div>'}</div>
-        <div class="nk-col ane"><div class="nk-ch">Ane</div>${r.ane.map(x => person(x, 'ANE', pn)).join('') || '<div class="nk-none">–</div>'}</div>
-        ${lunch}
+        <div class="nk-col">${r.op.map(x => person(x, 'OP', pn)).join('') || '<div class="nk-none">–</div>'}</div>
+        <div class="nk-col">${r.ane.map(x => person(x, 'ANE', pn)).join('') || '<div class="nk-none">–</div>'}</div>
         ${r.bulletin ? `<div class="nk-bull">${esc(r.bulletin)}</div>` : ''}
-        ${p != null ? `<div class="nk-prog" style="--p:${p.toFixed(3)}"></div>` : ''}
       </section>`;
     };
 
@@ -298,26 +342,26 @@
       <section class="nk-pool${p.rows.length ? '' : ' empty'}">
         <h3>${esc(p.name)}${p.kvall ? ' <span class="nk-tag">Kväll</span>' : ''}</h3>
         ${p.bulletin ? `<div class="nk-bull">${esc(p.bulletin)}</div>` : ''}
-        ${p.rows.map(x => person(x, null, n, false)).join('') || '<div class="nk-none">–</div>'}
+        ${p.rows.map(x => person(x, (/\b(Ane|Op)\b/i.exec(p.name) || [''])[0].toUpperCase(), n)).join('') || '<div class="nk-none">–</div>'}
       </section>`;
 
     const absent = d.absent.length ? `
       <footer class="nk-abs"><span class="nk-at">Frånvaro</span>
-        <span class="nk-al">${d.absent.map(a => `${esc(a.short)}${!HIDE_ABSENT_REASON && a.comment ? ` (${esc(a.comment)})` : ''}`).join(' · ')}</span>
+        <span class="nk-al">${d.absent.map(a => `${esc(a.short)}${!HIDE_ABSENT_REASON && a.comment ? ` (${esc(a.comment)})` : ''}`).join(', ')}</span>
       </footer>` : '';
 
     el.innerHTML = `
       <div class="nk-page">
         ${!lost ? '' : `<div class="nk-stale">${svg(IC.alert)}Ingen kontakt med TESSA sedan ${hm(state.lostAt)}</div>`}
         <header class="nk-top">
-          <div class="nk-date"><div class="nk-day">${esc(d.day)}${dayTag}</div><div class="nk-dm">${esc(d.date)} · v.${esc(d.week)}</div></div>
+          <div class="nk-date"><div class="nk-day">${esc(d.day)}${dayTag}</div><div class="nk-dm">${esc(d.date)}, vecka ${esc(d.week)}</div></div>
           <div class="nk-right">
             ${SHOW_DEFICIT && d.deficit ? `<div class="nk-def">${svg(IC.alert)}${esc(d.deficit.replace(/⚠️|⚠/g, '').trim())}</div>` : ''}
             <div class="nk-clock">${hm(now)}</div>
           </div>
         </header>
         <div class="nk-leads">${lead('ane')}${lead('op')}</div>
-        <main class="nk-rooms${reordered && !calm ? ' swap' : ''}">${groups.map(([g, rs]) => (g ? `<h2 class="nk-group">${g}</h2>` : '') + rs.map(room).join('')).join('')}</main>
+        <main class="nk-rooms${reordered && !calm ? ' swap' : ''}">${groups.map(([g, rs]) => `<div class="nk-group"><h2>${g}</h2><span class="op">Op</span><span class="ane">Ane</span></div>` + rs.map(room).join('')).join('')}</main>
         <div class="nk-pools">${d.pools.map(pool).join('')}</div>
         ${absent}
       </div>`;
@@ -335,114 +379,119 @@
     el.style.setProperty('--sy', y + 'px');
   }
 
-  /* Scale to the screen, then shrink only as far as stays readable from the corridor.
-     Past that floor, pools go to three columns before text gets any smaller. */
+  /* Scale to the screen, then shrink until everything fits: on an extreme day smaller beats cut off. */
   function fit() {
     const el = document.getElementById('nk');
     const page = el.querySelector('.nk-page');
     if (!page) return;
     const base = Math.min(innerWidth / 1080, innerHeight / 1920);
-    const set = u => el.style.setProperty('--u', u + 'px');
-    const squeeze = floor => {
-      let u = parseFloat(el.style.getPropertyValue('--u')) || base;
-      for (let i = 0; i < 4 && page.scrollHeight > innerHeight && u > floor; i++) {
-        u = Math.max(floor, u * (innerHeight / page.scrollHeight) * 0.99); set(u);
-      }
-    };
-    el.classList.remove('compact'); set(base);
-    squeeze(base * 0.85);
-    if (page.scrollHeight > innerHeight) { el.classList.add('compact'); squeeze(base * 0.85); }
-    if (page.scrollHeight > innerHeight) squeeze(base * 0.6); /* an extreme day: smaller beats cut off */
+    let u = base;
+    el.style.setProperty('--u', u + 'px');
+    while (page.scrollHeight > innerHeight && u > base * 0.6) {
+      u *= 0.98;
+      el.style.setProperty('--u', u + 'px');
+    }
   }
 
-  /* ---------- styles: Catppuccin Latte, two role colours plus neutrals ---------- */
+  /* ---------- styles ----------
+     Colours: Catppuccin, Latte by day and Mocha by night. One job each: blue = Ane, peach = Op,
+       teal = USK and here, green = TSK, mauve = STÖD, yellow = warning and just changed.
+     Latte's accents are too pale to read as text, so they are darkened by day; day text borrows
+     Mocha's surface colour, because Latte's own grey is weak from across a corridor.
+     TV panels: a portrait-mounted panel is seen across its weak viewing axis, which flattens
+     near-equal greys, so every room is one solid band from edge to edge, with the ground showing between. Many TVs also halve colour
+     resolution, so text is always carried by light against dark, never by hue alone. */
   const css = `
-  #nk{--base:#eff1f5;--mantle:#e6e9ef;--crust:#dce0e8;--s1:#bcc0cc;--text:#4c4f69;--sub:#5c5f77;
-    --op:#2a731c;--ane:#1650d4;--usk:#0d6e73;--tsk:#2e7a1f;--stod:#6b21c8;--badge-ink:#fff;--warn:#a8420a;--red:#b0102f;--live:#40a02b;--card:#fff;--track:#dce0e8;--sx:0px;--sy:0px;
-    --u:1px;position:fixed;inset:0;z-index:2147483646;background:var(--base);color:var(--text);overflow:hidden;
-    font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;
+  #nk{--ground:#d9dfe7;--band:#eff1f5;--plate:#1e1e2e;--plate-ink:#eff1f5;--text:#313244;--sub:#4c4f69;
+    --op:#913503;--ane:#164bb5;--usk:#0b5a5f;--tsk:#255e19;--stod:#6b28c4;--badge-ink:#fff;--here:#0f7a80;--warn:#df8e1d;--warn-ink:#11111b;--fresh-rgb:247 208 110;--sx:0px;--sy:0px;
+    --u:1px;position:fixed;inset:0;z-index:2147483646;background:var(--ground);color:var(--text);overflow:hidden;
+    font-family:Bahnschrift,"DIN Alternate","Segoe UI",system-ui,sans-serif;font-stretch:87.5%;font-variant-numeric:tabular-nums;
     font-size:calc(var(--u)*26);line-height:1.25;-webkit-font-smoothing:antialiased;${KIOSK ? 'cursor:none;' : ''}}
   #nk *{box-sizing:border-box;margin:0}
-  #nk ::selection{background:#1650d433}
+  #nk ::selection{background:var(--warn);color:var(--warn-ink)}
   #nk .nk-ic{width:1em;height:1em;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.12em}
-  #nk .nk-page{padding:calc(var(--u)*36 + var(--sy)) calc(var(--u)*36 - var(--sx)) calc(var(--u)*28 - var(--sy)) calc(var(--u)*36 + var(--sx));display:flex;flex-direction:column;gap:calc(var(--u)*16)}
-  #nk .nk-stale{display:flex;align-items:center;gap:.5em;background:var(--warn);color:#fff;font-size:calc(var(--u)*28);font-weight:700;border-radius:calc(var(--u)*16);padding:calc(var(--u)*14) calc(var(--u)*20)}
-  #nk .nk-top{display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:calc(var(--u)*8)}
-  #nk .nk-day{font-size:calc(var(--u)*72);font-weight:800;letter-spacing:-.02em;line-height:1}
-  #nk .nk-dm{font-size:calc(var(--u)*32);color:var(--sub);margin-top:calc(var(--u)*6)}
-  #nk .nk-tag{display:inline-block;font-size:calc(var(--u)*18);font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--text);background:var(--crust);border-radius:999px;padding:.15em .6em;vertical-align:middle}
-  #nk .nk-tag.warn{background:var(--warn);color:#fff}
-  #nk .nk-day .nk-tag{font-size:calc(var(--u)*24)}
+  /* will-change puts text on its own layer, which switches ClearType off: its colour fringes assume
+     an upright panel and turn into blur on a rotated one. */
+  #nk .nk-page{will-change:transform;min-height:100vh;padding:calc(var(--u)*36 + var(--sy)) calc(var(--u)*36 - var(--sx)) calc(var(--u)*40 - var(--sy)) calc(var(--u)*36 + var(--sx));display:flex;flex-direction:column;gap:calc(var(--u)*22)}
+  #nk .nk-stale{display:flex;align-items:center;gap:.5em;background:var(--warn);color:var(--warn-ink);font-size:calc(var(--u)*30);font-weight:700;padding:calc(var(--u)*14) calc(var(--u)*20)}
+  #nk .nk-top{display:flex;justify-content:space-between;align-items:baseline}
+  #nk .nk-day,#nk .nk-clock{font-size:calc(var(--u)*96);font-weight:600;line-height:1}
+  #nk .nk-dm{font-size:calc(var(--u)*32);color:var(--sub);margin-top:calc(var(--u)*12)}
+  #nk .nk-tag{display:inline-block;font-size:calc(var(--u)*24);font-weight:700;color:var(--plate-ink);background:var(--plate);padding:.15em .5em;vertical-align:middle}
+  #nk .nk-tag.warn{background:var(--warn);color:var(--warn-ink)}
   #nk .nk-right{display:flex;align-items:center;gap:calc(var(--u)*24)}
-  #nk .nk-clock{font-size:calc(var(--u)*100);font-weight:300;line-height:.9;letter-spacing:-.03em}
-  #nk .nk-def{display:flex;align-items:center;gap:.3em;font-size:calc(var(--u)*30);font-weight:700;color:var(--warn)}
-  #nk .nk-leads{display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--u)*14)}
-  #nk .nk-lead{display:flex;align-items:baseline;gap:calc(var(--u)*12);background:var(--mantle);border-radius:calc(var(--u)*18);padding:calc(var(--u)*16) calc(var(--u)*22)}
-  #nk .nk-lt{font-size:calc(var(--u)*20);font-weight:800;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap}
-  #nk .ane .nk-lt{color:var(--ane)} #nk .op .nk-lt{color:var(--op)}
-  #nk .nk-ln{font-size:calc(var(--u)*34);font-weight:700;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #nk .nk-tel{display:flex;align-items:center;gap:.25em;font-size:calc(var(--u)*36);font-weight:800}
-  #nk .nk-tel .nk-ic{width:.8em;height:.8em}
-  #nk .nk-rooms{display:flex;flex-direction:column;gap:calc(var(--u)*12)}
-  #nk .nk-room{position:relative;display:grid;grid-template-columns:calc(var(--u)*220) 1.15fr 1fr;background:var(--card);border-radius:calc(var(--u)*22);overflow:hidden}
-  #nk .nk-room.done{opacity:.7}
-  #nk .nk-group{font-size:calc(var(--u)*22);font-weight:800;text-transform:uppercase;letter-spacing:.12em;color:var(--sub);margin:calc(var(--u)*6) 0 calc(var(--u)*-4) calc(var(--u)*4)}
-  #nk .nk-group:first-child{margin-top:0}
+  #nk .nk-def{display:flex;align-items:center;gap:.3em;font-size:calc(var(--u)*30);font-weight:700}
+  #nk .op{color:var(--op)} #nk .ane{color:var(--ane)}
+  #nk .nk-leads{display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--u)*40)}
+  #nk .nk-lead{display:flex;align-items:baseline;gap:calc(var(--u)*14)}
+  #nk .nk-lt{font-size:calc(var(--u)*28);font-weight:700;white-space:nowrap}
+  #nk .nk-ln{font-size:calc(var(--u)*36);font-weight:600;color:var(--text);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #nk .nk-tel{font-size:calc(var(--u)*40);font-weight:600;color:var(--text)}
+  #nk .nk-rooms{display:flex;flex-direction:column;gap:calc(var(--u)*10);margin:0 calc(var(--u)*-36)}
+  /* the side cells carry the page margin, so bars and bands reach the screen edge on the same columns */
+  #nk .nk-room,#nk .nk-group{display:grid;grid-template-columns:calc(var(--u)*242) calc((100% - var(--u)*278)/2) 1fr}
+  #nk .nk-group{margin-bottom:calc(var(--u)*-10);font-size:calc(var(--u)*28);font-weight:600;line-height:1.1;color:var(--badge-ink)}
+  #nk .nk-room+.nk-group{margin-top:calc(var(--u)*12)}
+  #nk .nk-group>*{font-size:1em;font-weight:inherit;padding:calc(var(--u)*7) calc(var(--u)*14)}
+  #nk .nk-group h2{padding-left:calc(var(--u)*36);background:var(--plate);color:var(--plate-ink)}
+  #nk .nk-group .op{background:var(--op);color:inherit} #nk .nk-group .ane{background:var(--ane);color:inherit}
+  #nk .nk-room{padding:calc(var(--u)*12) 0;background:var(--band)}
+  /* covers the 2 px that shift() opens at the left edge */
+  #nk .nk-room{box-shadow:-2px 0 var(--band)} #nk .nk-group h2{box-shadow:-2px 0 var(--plate)}
   #nk .nk-rooms.swap{animation:nk-swap .8s ease-out}
   @keyframes nk-swap{from{opacity:0}to{opacity:1}}
-  #nk .nk-prog{position:absolute;left:calc(var(--u)*220);right:0;bottom:0;height:calc(var(--u)*5);background:var(--track)}
-  #nk .nk-prog::after{content:"";position:absolute;inset:0;transform-origin:left;transform:scaleX(var(--p));background:var(--s1)}
-  #nk .nk-lunch,#nk .nk-bull{grid-column:1/-1;border-top:calc(var(--u)*2) solid var(--crust);font-size:calc(var(--u)*23);padding:calc(var(--u)*10) calc(var(--u)*20)}
-  #nk .nk-lunch b{font-weight:800;text-transform:uppercase;letter-spacing:.06em;font-size:.8em;color:var(--sub);margin-right:.4em}
-  #nk .nk-room.empty{opacity:.5}
-  #nk .nk-rid{background:var(--mantle);padding:calc(var(--u)*16) calc(var(--u)*20);display:flex;flex-direction:column;justify-content:center;gap:calc(var(--u)*5)}
-  #nk .nk-num{font-size:calc(var(--u)*64);font-weight:800;letter-spacing:-.03em;line-height:1}
-  #nk .robot .nk-num{font-size:calc(var(--u)*46)}
-  #nk .nk-rph{display:flex;align-items:baseline;gap:.4em;font-size:calc(var(--u)*23);font-weight:600}
-  #nk .nk-rph b{min-width:2.4em;font-weight:800;font-size:.72em;text-transform:uppercase;letter-spacing:.06em;color:var(--sub)}
+  #nk .nk-rid{grid-row:1/9;padding-left:calc(var(--u)*36);display:flex;flex-direction:column;gap:calc(var(--u)*3)}
+  #nk .nk-num{font-size:calc(var(--u)*76);font-weight:600;line-height:.95}
+  #nk .nk-rph{display:flex;align-items:baseline;gap:.4em;font-size:calc(var(--u)*24);font-weight:600}
+  #nk .nk-rph b{min-width:2em;font-weight:400;color:var(--sub)}
   #nk .nk-rph>span{display:flex;flex-wrap:wrap;column-gap:.5em}
-  #nk .nk-col{padding:calc(var(--u)*14) calc(var(--u)*20);display:flex;flex-direction:column;gap:calc(var(--u)*8)}
-  #nk .nk-col.ane{border-left:calc(var(--u)*2) solid var(--crust)}
-  #nk .nk-ch{font-size:calc(var(--u)*19);font-weight:800;text-transform:uppercase;letter-spacing:.1em}
-  #nk .op .nk-ch{color:var(--op)} #nk .ane .nk-ch{color:var(--ane)}
-  #nk .nk-p{display:flex;flex-direction:column;border-radius:calc(var(--u)*10);margin:0 calc(var(--u)*-8);padding:0 calc(var(--u)*8)}
-  #nk .fresh{background:rgb(114 135 253 / calc(var(--fresh) * .22))}
-  #nk.night .fresh{background:rgb(180 190 254 / calc(var(--fresh) * .18))}
-  #nk .nk-pl{display:flex;align-items:center;gap:calc(var(--u)*10);min-width:0}
-  #nk .nk-n{font-size:calc(var(--u)*32);font-weight:600;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #nk .nk-col{padding-left:calc(var(--u)*14);display:flex;flex-direction:column;gap:calc(var(--u)*4)}
+  #nk .nk-col+.nk-col{padding-right:calc(var(--u)*36)}
+  #nk .nk-bull{font-weight:700;font-size:calc(var(--u)*25)}
+  #nk .nk-room>.nk-bull{grid-column:2/-1;padding:calc(var(--u)*6) calc(var(--u)*14) 0}
+  #nk .nk-p{display:grid;grid-template-columns:calc(var(--u)*128) calc(var(--u)*30) minmax(0,1fr);align-items:baseline}
+  #nk .fresh{background:rgb(var(--fresh-rgb) / calc(var(--fresh) * .5))}
+  #nk.night .fresh{background:rgb(var(--fresh-rgb) / calc(var(--fresh) * .08))}
+  /* too tight for name and role: the role drops below, the name is never cut */
+  #nk .nk-pl{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 calc(var(--u)*10);min-width:0}
+  #nk .nk-n{font-size:calc(var(--u)*35);font-weight:600;max-width:100%;overflow-wrap:anywhere;line-height:1.15}
   #nk .fik .nk-n{font-style:italic;color:var(--sub);font-weight:500}
-  #nk .nk-dot{flex:none;width:calc(var(--u)*13);height:calc(var(--u)*13);border-radius:50%;background:var(--s1)}
-  #nk .nk-dot.on{background:var(--live)}
-  #nk .nk-b{flex:none;font-size:calc(var(--u)*17);font-weight:800;letter-spacing:.04em;border-radius:calc(var(--u)*7);padding:.12em .42em;color:var(--badge-ink)}
-  #nk .b-ane{background:var(--ane)} #nk .b-op{background:var(--op)} #nk .b-usk{background:var(--usk)} #nk .b-tsk{background:var(--tsk)} #nk .b-stod{background:var(--stod)} #nk .b-other{background:var(--crust);color:var(--text)}
-  #nk .nk-p.left{opacity:.7}
-  #nk .nk-gone,#nk .nk-lun{display:inline-block;font-size:.8em;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--sub);margin-right:.5em}
-  #nk .nk-lun{color:var(--text);background:var(--crust);border-radius:calc(var(--u)*6);padding:0 .4em}
-  #nk .nk-time{flex:none;margin-left:auto;padding-left:calc(var(--u)*10);font-size:calc(var(--u)*24);font-weight:500;color:var(--sub)}
-  #nk .nk-sub .nk-time{margin:0 calc(var(--u)*6) 0 0;padding:0;font-size:1em}
-  #nk .nk-sub{padding-left:calc(var(--u)*23);font-size:calc(var(--u)*23);line-height:1.3;color:var(--text)}
-  #nk .nk-none{font-size:calc(var(--u)*26);color:var(--s1)}
-  #nk .nk-bull{font-weight:600}
-  #nk .nk-pools{display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--u)*12)}
-  #nk.compact .nk-pools{grid-template-columns:1fr 1fr 1fr}
-  #nk .nk-pool{background:var(--mantle);border-radius:calc(var(--u)*20);padding:calc(var(--u)*16) calc(var(--u)*20);display:flex;flex-direction:column;gap:calc(var(--u)*8)}
-  #nk .nk-pool.empty{opacity:.6}
-  #nk .nk-pool h3{font-size:calc(var(--u)*19);font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--sub)}
-  #nk .nk-pool .nk-n{font-size:calc(var(--u)*28)}
-  #nk .nk-abs{display:flex;align-items:baseline;gap:calc(var(--u)*16);padding:calc(var(--u)*6) calc(var(--u)*4)}
-  #nk .nk-at{flex:none;font-size:calc(var(--u)*19);font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--red)}
-  #nk .nk-al{font-size:calc(var(--u)*25);color:var(--sub)}
+  /* here = ticked off, not here = blank, as on a paper list */
+  #nk .nk-here{color:var(--here);font-size:calc(var(--u)*25)}
+  #nk .nk-here .nk-ic{stroke-width:3.5}
+  #nk .nk-b{flex:none;font-size:calc(var(--u)*25);font-weight:600}
+  #nk .b-ane{color:var(--ane)} #nk .b-op{color:var(--op)} #nk .b-usk{color:var(--usk)} #nk .b-tsk{color:var(--tsk)} #nk .b-stod{color:var(--stod)} #nk .b-other{color:var(--sub)}
+  #nk .nk-time{white-space:nowrap;font-size:calc(var(--u)*25);color:var(--sub)}
+  #nk .nk-sub{grid-column:3;font-size:calc(var(--u)*25);line-height:1.2}
+  #nk .nk-lun{font-weight:700;margin-right:.5em}
+  /* pools are narrow: lunch and notes use the full width, so a lunch stays on one line */
+  #nk .nk-pool .nk-lun{display:block}
+  #nk .nk-pool .nk-sub{grid-column:1/-1}
+  #nk .nk-none{font-size:calc(var(--u)*28);color:var(--sub)}
+  /* finished or empty: fade, but switch secondary text to full ink first so it stays readable */
+  #nk .nk-room.done,#nk .nk-p.left,#nk .nk-room.empty{--sub:var(--text);--ane:var(--text);--op:var(--text);--usk:var(--text);--tsk:var(--text);--stod:var(--text);--here:var(--text);opacity:.78}
+  #nk .nk-pools{columns:3;column-gap:calc(var(--u)*28)}
+  #nk .nk-pool{break-inside:avoid;padding-bottom:calc(var(--u)*18);display:flex;flex-direction:column;gap:calc(var(--u)*4)}
+  #nk .nk-pool h3{font-size:calc(var(--u)*28);font-weight:700;line-height:1.1;border-bottom:calc(var(--u)*3) solid var(--text);padding-bottom:calc(var(--u)*6);margin-bottom:calc(var(--u)*4)}
+  #nk .nk-pool .nk-n{font-size:calc(var(--u)*31)}
+  #nk .nk-abs{display:flex;align-items:baseline;gap:calc(var(--u)*16);margin-top:auto;font-size:calc(var(--u)*27)}
+  #nk .nk-at{flex:none;font-weight:700}
+  #nk .nk-al{color:var(--sub)}
   #nk .nk-msg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:10%;color:var(--sub)}
-  #nk .nk-msg h1{font-size:calc(var(--u)*56);font-weight:800;color:var(--text);margin:calc(var(--u)*20) 0 calc(var(--u)*12)}
+  #nk .nk-msg h1{font-size:calc(var(--u)*56);font-weight:700;color:var(--text);margin:calc(var(--u)*20) 0 calc(var(--u)*12)}
   #nk .nk-msg p{font-size:calc(var(--u)*30);max-width:24em;line-height:1.4}
-  #nk .nk-msg .nk-ic.big{width:calc(var(--u)*72);height:calc(var(--u)*72);color:var(--warn)}
+  #nk .nk-msg .nk-ic.big{width:calc(var(--u)*72);height:calc(var(--u)*72);color:var(--text)}
+  /* Day and night text cannot fade into each other without a moment nobody can read, so the new
+     light moves down the board as a soft edge: only the lines under that edge are briefly mixed. */
+  ::view-transition-old(root){animation:none}
+  ::view-transition-new(root){mix-blend-mode:normal;mask:linear-gradient(#000 45%,transparent 49%) 0 0/100% 250% no-repeat;animation:nk-dusk 14s cubic-bezier(.45,0,.3,1) both}
+  @keyframes nk-dusk{from{mask-position:0 100%}to{mask-position:0 0}}
   @media (prefers-reduced-motion: reduce){#nk .nk-rooms.swap{animation:none}}
-  /* Night: Catppuccin Mocha, so a lit corridor TV doesn't glare at 3 am. All pairs AA. */
-  #nk.night{--base:#1e1e2e;--mantle:#181825;--crust:#313244;--s1:#585b70;--text:#cdd6f4;--sub:#a6adc8;
-    --op:#a6e3a1;--ane:#89b4fa;--usk:#94e2d5;--tsk:#a6e3a1;--stod:#cba6f7;--badge-ink:#11111b;--warn:#fab387;--red:#f38ba8;
-    --live:#a6e3a1;--card:#262637;--track:#313244}
-  #nk.night .nk-tag.warn,#nk.night .nk-stale{color:#11111b}
-  #nk.night .nk-pool.empty,#nk.night .nk-room.empty{opacity:.85}
+  /* Night: light on dark, so a lit corridor TV doesn't glare at 3 am. The ground stays above black,
+     where TV panels lose detail and smear. */
+  #nk.night{--band:#313244;--plate:#45475a;--plate-ink:#cdd6f4;--text:#cdd6f4;--sub:#a6adc8;
+    --op:#fab387;--ane:#89b4fa;--usk:#94e2d5;--tsk:#a6e3a1;--stod:#cba6f7;--here:#94e2d5;--warn:#f9e2af;--fresh-rgb:249 226 175}
+  #nk.night .nk-group .op{background:#563f37;color:var(--op)} #nk.night .nk-group .ane{background:#304160;color:var(--ane)}
   #nk-tg{position:fixed;right:12px;bottom:12px;z-index:2147483647;font:600 13px system-ui;background:#4c4f69;color:#eff1f5;border:0;border-radius:999px;padding:8px 14px;cursor:pointer;opacity:.7}`;
 
   /* ---------- mount ---------- */
@@ -556,5 +605,5 @@
     data: parse,
     history: bbRead,
   };
-  console.log('%cNarkos Dagblad portrait v4.7 running', 'color:#40a02b;font-weight:bold');
+  console.log('%cNarkos Dagblad portrait v4.8 running', 'color:#40a02b;font-weight:bold');
 })();
